@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix DukaanOS",
+  "description": "Kam English. Kam Typing. Kam Tension. Hindi/Hinglish-first smart shop management platform for mobile and electronics retailers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

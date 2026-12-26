@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Oswald", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-sans: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  --font-mono: "Space Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: #f4f7f4;
+  --color-sidebar: #ebf1ec;
+  --color-ink: #111b15;
+  --color-muted: #586b5f;
+  --color-line: #d1dfd5;
+  --color-cyber: #05e562;
+  --color-cyber-dark: #00ba51;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f4f7f4;
+    color: #111b15;
+    -webkit-font-smoothing: antialiased;
+    color-scheme: light;
+  }
+
+  ::selection {
+    background-color: #05e562;
+    color: #000000;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #05e562;
+    outline-offset: 1px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.shadow-brutal-sm {
+  box-shadow: 2px 2px 0px #111b15;
+}
+
+.shadow-brutal {
+  box-shadow: 3px 3px 0px #111b15;
+}
+
+.shadow-brutal-md {
+  box-shadow: 4px 4px 0px #111b15;
+}
+
+.shadow-brutal-lg {
+  box-shadow: 5px 5px 0px #111b15;
+}
+
+/* Clean print layout: show only crisp white invoice sheet when printing */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .print-overlay-reset {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+  }
+}
