@@ -1,0 +1,351 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidShopProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'shopName', 'tagline', 'ownerName', 'phone', 'email',
+          'address', 'gstin', 'invoicePrefix', 'accentColor', 'invoiceTemplate',
+          'invoiceFont', 'warrantyPolicy', 'returnPolicy', 'footerNote',
+          'lowStockThreshold', 'defaultGstRate', 'language', 'nextInvoiceSeq',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'shopName', 'tagline', 'ownerName', 'phone', 'email',
+          'address', 'gstin', 'invoicePrefix', 'accentColor', 'invoiceTemplate',
+          'invoiceFont', 'warrantyPolicy', 'returnPolicy', 'footerNote',
+          'lowStockThreshold', 'defaultGstRate', 'language', 'nextInvoiceSeq',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.shopName is string && data.shopName.size() <= 120
+        && data.tagline is string && data.tagline.size() <= 160
+        && data.ownerName is string && data.ownerName.size() <= 100
+        && data.phone is string && data.phone.size() <= 20
+        && data.email is string && data.email.size() <= 160
+        && data.address is string && data.address.size() <= 300
+        && data.gstin is string && data.gstin.size() <= 20
+        && data.invoicePrefix is string && data.invoicePrefix.size() <= 12
+        && data.accentColor is string && data.accentColor.size() == 7 && data.accentColor.matches('^#[0-9a-fA-F]{6}$')
+        && data.invoiceTemplate is string && data.invoiceTemplate in ['classic', 'modern', 'compact']
+        && data.invoiceFont is string && data.invoiceFont in ['sans', 'serif', 'mono']
+        && data.warrantyPolicy is string && data.warrantyPolicy.size() <= 600
+        && data.returnPolicy is string && data.returnPolicy.size() <= 600
+        && data.footerNote is string && data.footerNote.size() <= 240
+        && data.lowStockThreshold is number && data.lowStockThreshold >= 1 && data.lowStockThreshold <= 100
+        && data.defaultGstRate is number && data.defaultGstRate in [0, 12, 18]
+        && data.language is string && data.language in ['hinglish', 'hi', 'en']
+        && data.nextInvoiceSeq is number && data.nextInvoiceSeq >= 1001 && data.nextInvoiceSeq <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShopLogoAsset(data, userId) {
+      return data.keys().hasAll(['ownerId', 'dataUrl', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'dataUrl', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.dataUrl is string && data.dataUrl.size() <= 490000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDevice(data, userId, deviceId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'brand', 'model', 'ram', 'storage', 'colour',
+          'supplier', 'imei1', 'imei2', 'purchasePrice', 'sellingPrice',
+          'status', 'addedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'brand', 'model', 'ram', 'storage', 'colour',
+          'supplier', 'imei1', 'imei2', 'purchasePrice', 'sellingPrice',
+          'status', 'addedAt', 'soldAt', 'billId', 'archivedAt',
+          'archivedReason', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == deviceId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 80
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 120
+        && data.ram is string && data.ram.size() <= 30
+        && data.storage is string && data.storage.size() <= 30
+        && data.colour is string && data.colour.size() <= 60
+        && data.supplier is string && data.supplier.size() <= 120
+        && data.imei1 is string && data.imei1.size() >= 1 && data.imei1.size() <= 20
+        && data.imei2 is string && data.imei2.size() <= 20
+        && data.purchasePrice is number && data.purchasePrice >= 0 && data.purchasePrice <= 100000000
+        && data.sellingPrice is number && data.sellingPrice >= 0 && data.sellingPrice <= 100000000
+        && data.status is string && data.status in ['available', 'sold', 'archived']
+        && data.addedAt is string && data.addedAt.size() <= 40
+        && isOptString(data, 'soldAt', 40)
+        && isOptString(data, 'billId', 128)
+        && isOptString(data, 'archivedAt', 40)
+        && isOptString(data, 'archivedReason', 300)
+        && isOptString(data, 'notes', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPendingItem(data, userId, pendingId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'brand', 'model', 'ram', 'storage', 'colour',
+          'supplier', 'imei1', 'imei2', 'purchasePrice', 'sellingPrice',
+          'scannedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'brand', 'model', 'ram', 'storage', 'colour',
+          'supplier', 'imei1', 'imei2', 'purchasePrice', 'sellingPrice',
+          'scannedAt', 'rawInput', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == pendingId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.brand is string && data.brand.size() <= 80
+        && data.model is string && data.model.size() <= 120
+        && data.ram is string && data.ram.size() <= 30
+        && data.storage is string && data.storage.size() <= 30
+        && data.colour is string && data.colour.size() <= 60
+        && data.supplier is string && data.supplier.size() <= 120
+        && data.imei1 is string && data.imei1.size() >= 1 && data.imei1.size() <= 20
+        && data.imei2 is string && data.imei2.size() <= 20
+        && data.purchasePrice is number && data.purchasePrice >= 0 && data.purchasePrice <= 100000000
+        && data.sellingPrice is number && data.sellingPrice >= 0 && data.sellingPrice <= 100000000
+        && data.scannedAt is string && data.scannedAt.size() <= 40
+        && isOptString(data, 'rawInput', 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBill(data, userId, billId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'invoiceNumber', 'createdAtIso', 'customerName',
+          'customerPhone', 'customerAddress', 'customerGstin', 'items',
+          'subtotal', 'discountType', 'discountValue', 'discountAmount',
+          'taxableAmount', 'gstRate', 'gstInclusive', 'cgstAmount', 'sgstAmount',
+          'totalGst', 'grandTotal', 'paymentMethod', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'invoiceNumber', 'createdAtIso', 'customerName',
+          'customerPhone', 'customerAddress', 'customerGstin', 'items',
+          'subtotal', 'discountType', 'discountValue', 'discountAmount',
+          'taxableAmount', 'gstRate', 'gstInclusive', 'cgstAmount', 'sgstAmount',
+          'totalGst', 'grandTotal', 'paymentMethod', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == billId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40
+        && data.createdAtIso is string && data.createdAtIso.size() <= 40
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 20
+        && data.customerAddress is string && data.customerAddress.size() <= 300
+        && data.customerGstin is string && data.customerGstin.size() <= 20
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000
+        && data.discountType is string && data.discountType in ['amount', 'percent']
+        && data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000000
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000000
+        && data.taxableAmount is number && data.taxableAmount >= 0 && data.taxableAmount <= 1000000000
+        && data.gstRate is number && data.gstRate >= 0 && data.gstRate <= 28
+        && data.gstInclusive is bool
+        && data.cgstAmount is number && data.cgstAmount >= 0 && data.cgstAmount <= 1000000000
+        && data.sgstAmount is number && data.sgstAmount >= 0 && data.sgstAmount <= 1000000000
+        && data.totalGst is number && data.totalGst >= 0 && data.totalGst <= 1000000000
+        && data.grandTotal is number && data.grandTotal >= 0 && data.grandTotal <= 1000000000
+        && data.paymentMethod is string && data.paymentMethod in ['cash', 'upi', 'card', 'emi']
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHistoryEntry(data, userId, entryId) {
+      return data.keys().hasAll(['id', 'ownerId', 'timestamp', 'action', 'summary', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'timestamp', 'action', 'summary',
+          'deviceId', 'imei', 'billId', 'invoiceNumber', 'details', 'createdAt'
+        ])
+        && data.id is string && data.id == entryId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.timestamp is string && data.timestamp.size() <= 40
+        && data.action is string && data.action in [
+          'added', 'bulk_added', 'sold', 'price_updated', 'archived',
+          'restored', 'bill_created', 'settings_updated', 'backup_restored', 'data_reset'
+        ]
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && isOptString(data, 'deviceId', 128)
+        && isOptString(data, 'imei', 20)
+        && isOptString(data, 'billId', 128)
+        && isOptString(data, 'invoiceNumber', 40)
+        && isOptString(data, 'details', 400)
+        && data.createdAt is timestamp;
+    }
+
+    match /shops/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidShopProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidShopProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update settings / preferences
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopName', 'tagline', 'ownerName', 'phone', 'email', 'address',
+            'gstin', 'invoicePrefix', 'accentColor', 'invoiceTemplate',
+            'invoiceFont', 'warrantyPolicy', 'returnPolicy', 'footerNote',
+            'lowStockThreshold', 'defaultGstRate', 'language', 'updatedAt'
+          ])
+          // Action: Advance invoice sequence (during billing)
+          || (
+            incoming().nextInvoiceSeq >= existing().nextInvoiceSeq
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nextInvoiceSeq', 'updatedAt'])
+          )
+          // Action: Full backup restore or workspace reset
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopName', 'tagline', 'ownerName', 'phone', 'email', 'address',
+            'gstin', 'invoicePrefix', 'accentColor', 'invoiceTemplate',
+            'invoiceFont', 'warrantyPolicy', 'returnPolicy', 'footerNote',
+            'lowStockThreshold', 'defaultGstRate', 'language', 'nextInvoiceSeq',
+            'updatedAt'
+          ])
+        );
+      allow delete: if false;
+
+      match /assets/{assetId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(assetId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(assetId)
+          && assetId == 'logo'
+          && isValidShopLogoAsset(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/shops/$(userId));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(assetId)
+          && assetId == 'logo'
+          && isValidShopLogoAsset(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(assetId) && assetId == 'logo';
+      }
+
+      match /devices/{deviceId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(deviceId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(deviceId)
+          && isValidDevice(incoming(), userId, deviceId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/shops/$(userId));
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(deviceId)
+          && isValidDevice(incoming(), userId, deviceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Update prices (only while available)
+            (
+              existing().status == 'available'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['purchasePrice', 'sellingPrice', 'updatedAt'])
+            )
+            // Action: Mark sold (only from available)
+            || (
+              existing().status == 'available'
+              && incoming().status == 'sold'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sellingPrice', 'soldAt', 'billId', 'updatedAt'])
+            )
+            // Action: Archive device (only from available)
+            || (
+              existing().status == 'available'
+              && incoming().status == 'archived'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'archivedAt', 'archivedReason', 'updatedAt'])
+            )
+            // Action: Restore archived device to available
+            || (
+              existing().status == 'archived'
+              && incoming().status == 'available'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'archivedAt', 'archivedReason', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(deviceId);
+      }
+
+      match /pending/{pendingId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(pendingId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(pendingId)
+          && isValidPendingItem(incoming(), userId, pendingId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/shops/$(userId));
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(pendingId);
+      }
+
+      match /bills/{billId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(billId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(billId)
+          && isValidBill(incoming(), userId, billId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/shops/$(userId));
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(billId);
+      }
+
+      match /history/{entryId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(entryId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(entryId)
+          && isValidHistoryEntry(incoming(), userId, entryId)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/shops/$(userId));
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(entryId);
+      }
+    }
+  }
+}

@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BarChart3,
   CheckCircle2,
+  Cloud,
   FileText,
   History,
   LayoutDashboard,
+  LogIn,
+  LogOut,
   Menu,
   Package,
   Plus,
   ReceiptText,
   ScanBarcode,
+  Upload,
   X,
   AlertCircle,
 } from 'lucide-react';
@@ -24,8 +29,26 @@ import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { StockHistoryModal } from './components/StockHistoryModal';
 import { StockView } from './components/StockView';
+import { auth, signInWithGoogle, signOutAccount } from './firebase';
 import { TRANSLATIONS } from './i18n/translations';
-import { dukaanStorage } from './services/storage';
+import {
+  cloudAddPendingItems,
+  cloudArchiveDevice,
+  cloudClearPending,
+  cloudCommitPendingBatch,
+  cloudCreateBill,
+  cloudRemovePendingItem,
+  cloudReplaceFromSnapshot,
+  cloudResetAllData,
+  cloudRestoreDevice,
+  cloudSaveSettings,
+  cloudSaveSingleDevice,
+  cloudUpdateDevicePrice,
+  cloudUpdateLanguage,
+  ensureShopProfile,
+  subscribeToShopData,
+} from './services/cloudSync';
+import { DEFAULT_SETTINGS, dukaanStorage } from './services/storage';
 import {
   BackupPayload,
   Bill,
@@ -70,13 +93,181 @@ export default function App() {
   const [confirmOptions, setConfirmOptions] = useState<ConfirmOptions | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  // Firebase Auth & cross-device cloud sync state
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [cloudReady, setCloudReady] = useState(false);
+  const [offerLocalImport, setOfferLocalImport] = useState(false);
+  const [importDismissed, setImportDismissed] = useState(false);
+  const localSnapshotRef = useRef<DukaanStoreSnapshot | null>(null);
+  const hadUserRef = useRef(false);
+
   const lang = store.settings.language;
   const t = TRANSLATIONS[lang];
 
-  // Sync changes to localStorage
+  const hasMeaningfulData = (snap: DukaanStoreSnapshot | null): boolean => {
+    if (!snap) return false;
+    return (
+      snap.devices.length > 0 ||
+      snap.bills.length > 0 ||
+      snap.pending.length > 0 ||
+      snap.settings.shopName.trim().length > 0
+    );
+  };
+
+  // Subscribe to Firebase Auth state once on mount
   useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      if (!user && hadUserRef.current) {
+        hadUserRef.current = false;
+        setCloudReady(false);
+        setOfferLocalImport(false);
+        setImportDismissed(false);
+        setStore(dukaanStorage.loadAll());
+      } else if (user) {
+        hadUserRef.current = true;
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Connect live Firestore listeners when signed in
+  useEffect(() => {
+    if (!authUser) return;
+    let cancelled = false;
+    let unsubscribeData: (() => void) | null = null;
+
+    const localSnap = dukaanStorage.loadAll();
+    localSnapshotRef.current = localSnap;
+    const localHasData = hasMeaningfulData(localSnap);
+    setCloudReady(false);
+    setOfferLocalImport(false);
+    setImportDismissed(false);
+
+    const initialSettings: ShopSettings = {
+      ...DEFAULT_SETTINGS,
+      ...localSnap.settings,
+      ownerName: localSnap.settings.ownerName || authUser.displayName || 'Shop Owner',
+    };
+
+    ensureShopProfile(authUser.uid, initialSettings)
+      .then(({ settings }) => {
+        if (cancelled) return;
+        setStore((prev) => ({ ...prev, settings }));
+        unsubscribeData = subscribeToShopData(authUser.uid, {
+          onSettings: (nextSettings) => {
+            setStore((prev) => ({ ...prev, settings: nextSettings }));
+          },
+          onDevices: (devices) => {
+            setStore((prev) => ({ ...prev, devices }));
+          },
+          onPending: (pending) => {
+            setStore((prev) => ({ ...prev, pending }));
+          },
+          onBills: (bills) => {
+            setStore((prev) => ({ ...prev, bills }));
+          },
+          onHistory: (history) => {
+            setStore((prev) => ({ ...prev, history }));
+          },
+          onInitialLoadComplete: (hasExistingData) => {
+            setCloudReady(true);
+            if (!hasExistingData && localHasData) {
+              setOfferLocalImport(true);
+            }
+          },
+        });
+      })
+      .catch((error) => {
+        console.error('Failed to initialize cloud shop profile:', error);
+        if (!cancelled) {
+          showToast('Cloud sync failed to connect. Check internet connection.', 'error');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeData) unsubscribeData();
+    };
+  }, [authUser]);
+
+  // Persist to localStorage only while signed out (so local data stays untouched as fallback)
+  useEffect(() => {
+    if (!authReady || authUser) return;
     dukaanStorage.saveAll(store);
-  }, [store]);
+  }, [store, authReady, authUser]);
+
+  const reportCloudError = (err: unknown, fallbackMessage: string) => {
+    console.error(fallbackMessage, err);
+    showToast(fallbackMessage, 'error');
+  };
+
+  const makeHistoryEntry = (
+    entry: Omit<StockHistoryEntry, 'id' | 'timestamp'>
+  ): StockHistoryEntry => ({
+    id: makeId(),
+    timestamp: new Date().toISOString(),
+    ...entry,
+  });
+
+  const handleSignIn = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    try {
+      await signInWithGoogle();
+      showToast('Signed in! Cloud sync is now active.', 'success');
+    } catch (error) {
+      const code = (error as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      console.error('Google Sign-In error:', error);
+      showToast('Could not sign in with Google. Please try again.', 'error');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    try {
+      await signOutAccount();
+      showToast('Signed out. Switched back to local mode.', 'info');
+    } catch (error) {
+      console.error('Sign-Out error:', error);
+      showToast('Could not sign out. Please try again.', 'error');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRequestUploadLocal = () => {
+    const local = localSnapshotRef.current;
+    if (!authUser || !local || !hasMeaningfulData(local)) return;
+    setConfirmOptions({
+      title: 'Upload Local Data to Cloud?',
+      description: `Copy ${local.devices.length} device(s), ${local.bills.length} bill(s), and ${local.pending.length} pending scan(s) from this browser into ${authUser.email || 'your account'} so they sync across laptop and mobile?`,
+      confirmLabel: 'Upload & Sync',
+      onConfirm: () => {
+        setAuthBusy(true);
+        const audit = makeHistoryEntry({
+          action: 'backup_restored',
+          summary: `Uploaded local workspace (${local.devices.length} devices, ${local.bills.length} bills)`,
+        });
+        cloudReplaceFromSnapshot(authUser.uid, local, audit)
+          .then(() => {
+            setOfferLocalImport(false);
+            showToast('Local data uploaded and synced to your account!', 'success');
+          })
+          .catch((err) => reportCloudError(err, 'Failed to upload local data to cloud.'))
+          .finally(() => setAuthBusy(false));
+      },
+    });
+  };
 
   const showToast = (text: string, type: ToastMessage['type'] = 'success') => {
     const id = makeId();
@@ -104,16 +295,6 @@ export default function App() {
     return set;
   }, [existingInventoryImeis, store.pending]);
 
-  const pushHistory = (
-    list: StockHistoryEntry[],
-    entry: Omit<StockHistoryEntry, 'id' | 'timestamp'>
-  ): StockHistoryEntry[] => {
-    return [
-      { id: makeId(), timestamp: new Date().toISOString(), ...entry },
-      ...list,
-    ];
-  };
-
   const handleNavigate = (page: PageId) => {
     setActivePage(page);
     setMobileMenuOpen(false);
@@ -125,6 +306,11 @@ export default function App() {
       ...prev,
       settings: { ...prev.settings, language: nextLang },
     }));
+    if (authUser) {
+      cloudUpdateLanguage(authUser.uid, nextLang).catch((err) =>
+        reportCloudError(err, 'Failed to sync language preference.')
+      );
+    }
   };
 
   const handleOpenAddSingle = (prefill?: Partial<PhoneDevice>) => {
@@ -170,26 +356,45 @@ export default function App() {
       updatedAt: now,
     };
 
+    const historyEntry = makeHistoryEntry({
+      action: 'added',
+      summary: `Added ${record.brand} ${record.model}`,
+      deviceId: record.id,
+      imei: record.imei1,
+      details: `Purchase: ${formatINR(record.purchasePrice)} · Selling: ${formatINR(record.sellingPrice)}${
+        record.supplier ? ` · Supplier: ${record.supplier}` : ''
+      }`,
+    });
+
+    if (authUser) {
+      const consumePendingId = payload.consumePendingImei
+        ? store.pending.find((p) => p.imei1 === payload.consumePendingImei)?.id
+        : undefined;
+      cloudSaveSingleDevice(authUser.uid, record, historyEntry, consumePendingId)
+        .then(() => showToast(t.stockSavedMsg, 'success'))
+        .catch((err) => reportCloudError(err, 'Failed to save stock to cloud.'));
+      return;
+    }
+
     setStore((prev) => ({
       ...prev,
       devices: [record, ...prev.devices],
       pending: payload.consumePendingImei
         ? prev.pending.filter((p) => p.imei1 !== payload.consumePendingImei)
         : prev.pending,
-      history: pushHistory(prev.history, {
-        action: 'added',
-        summary: `Added ${record.brand} ${record.model}`,
-        deviceId: record.id,
-        imei: record.imei1,
-        details: `Purchase: ${formatINR(record.purchasePrice)} · Selling: ${formatINR(record.sellingPrice)}${
-          record.supplier ? ` · Supplier: ${record.supplier}` : ''
-        }`,
-      }),
+      history: [historyEntry, ...prev.history],
     }));
     showToast(t.stockSavedMsg, 'success');
   };
 
   const handleStageBulk = (items: PendingScanItem[]) => {
+    if (authUser) {
+      cloudAddPendingItems(authUser.uid, items)
+        .then(() => showToast(`${items.length} ${t.bulkStagedMsg}`, 'info'))
+        .catch((err) => reportCloudError(err, 'Failed to sync staged items.'));
+      setActivePage('quickscan');
+      return;
+    }
     setStore((prev) => ({
       ...prev,
       pending: [...items, ...prev.pending],
@@ -199,6 +404,12 @@ export default function App() {
   };
 
   const handleAddPending = (item: PendingScanItem) => {
+    if (authUser) {
+      cloudAddPendingItems(authUser.uid, [item]).catch((err) =>
+        reportCloudError(err, 'Failed to sync scanned item.')
+      );
+      return;
+    }
     setStore((prev) => ({
       ...prev,
       pending: [item, ...prev.pending],
@@ -206,6 +417,12 @@ export default function App() {
   };
 
   const handleRemovePending = (id: string) => {
+    if (authUser) {
+      cloudRemovePendingItem(authUser.uid, id).catch((err) =>
+        reportCloudError(err, 'Failed to remove scanned item.')
+      );
+      return;
+    }
     setStore((prev) => ({
       ...prev,
       pending: prev.pending.filter((p) => p.id !== id),
@@ -213,12 +430,19 @@ export default function App() {
   };
 
   const handleRequestClearPending = () => {
+    const pendingIds = store.pending.map((p) => p.id);
     setConfirmOptions({
       title: t.clearBatch,
       description: `Remove all ${store.pending.length} scanned phone(s) from the pending batch? Saved stock will not be affected.`,
       confirmLabel: t.clearBatch,
       variant: 'danger',
       onConfirm: () => {
+        if (authUser) {
+          cloudClearPending(authUser.uid, pendingIds)
+            .then(() => showToast('Pending batch cleared.', 'info'))
+            .catch((err) => reportCloudError(err, 'Failed to clear pending batch.'));
+          return;
+        }
         setStore((prev) => ({ ...prev, pending: [] }));
         showToast('Pending batch cleared.', 'info');
       },
@@ -227,67 +451,74 @@ export default function App() {
 
   const handleCommitPendingBatch = () => {
     const now = new Date().toISOString();
-    setStore((prev) => {
-      const taken = new Set<string>();
-      prev.devices.forEach((d) => {
-        taken.add(d.imei1);
-        if (d.imei2) taken.add(d.imei2);
-      });
-
-      const created: PhoneDevice[] = [];
-      const keptPending: PendingScanItem[] = [];
-
-      for (const item of prev.pending) {
-        const im1Ok = isValidImei(item.imei1) && !taken.has(item.imei1);
-        const im2Ok = !item.imei2 || (isValidImei(item.imei2) && !taken.has(item.imei2));
-        if (im1Ok && im2Ok && item.brand.trim() && item.model.trim()) {
-          taken.add(item.imei1);
-          if (item.imei2) taken.add(item.imei2);
-          created.push({
-            id: makeId(),
-            brand: item.brand.trim(),
-            model: item.model.trim(),
-            ram: item.ram,
-            storage: item.storage,
-            colour: item.colour,
-            supplier: item.supplier,
-            imei1: item.imei1,
-            imei2: item.imei2,
-            purchasePrice: item.purchasePrice,
-            sellingPrice: item.sellingPrice,
-            status: 'available',
-            addedAt: now,
-            updatedAt: now,
-          });
-        } else {
-          keptPending.push(item);
-        }
-      }
-
-      if (created.length === 0) return prev;
-
-      const summary =
-        created.length === 1
-          ? `Added ${created[0].brand} ${created[0].model}`
-          : `Bulk added ${created.length} phone(s) from QuickScan batch`;
-
-      const nextHistory = pushHistory(prev.history, {
-        action: created.length === 1 ? 'added' : 'bulk_added',
-        summary,
-        deviceId: created.length === 1 ? created[0].id : undefined,
-        imei: created.length === 1 ? created[0].imei1 : undefined,
-        details: `Purchase value: ${formatINR(
-          created.reduce((s, d) => s + d.purchasePrice, 0)
-        )}`,
-      });
-
-      return {
-        ...prev,
-        devices: [...created, ...prev.devices],
-        pending: keptPending,
-        history: nextHistory,
-      };
+    const taken = new Set<string>();
+    store.devices.forEach((d) => {
+      taken.add(d.imei1);
+      if (d.imei2) taken.add(d.imei2);
     });
+
+    const created: PhoneDevice[] = [];
+    const consumedIds: string[] = [];
+    const keptPending: PendingScanItem[] = [];
+
+    for (const item of store.pending) {
+      const im1Ok = isValidImei(item.imei1) && !taken.has(item.imei1);
+      const im2Ok = !item.imei2 || (isValidImei(item.imei2) && !taken.has(item.imei2));
+      if (im1Ok && im2Ok && item.brand.trim() && item.model.trim()) {
+        taken.add(item.imei1);
+        if (item.imei2) taken.add(item.imei2);
+        consumedIds.push(item.id);
+        created.push({
+          id: makeId(),
+          brand: item.brand.trim(),
+          model: item.model.trim(),
+          ram: item.ram,
+          storage: item.storage,
+          colour: item.colour,
+          supplier: item.supplier,
+          imei1: item.imei1,
+          imei2: item.imei2,
+          purchasePrice: item.purchasePrice,
+          sellingPrice: item.sellingPrice,
+          status: 'available',
+          addedAt: now,
+          updatedAt: now,
+        });
+      } else {
+        keptPending.push(item);
+      }
+    }
+
+    if (created.length === 0) return;
+
+    const summary =
+      created.length === 1
+        ? `Added ${created[0].brand} ${created[0].model}`
+        : `Bulk added ${created.length} phone(s) from QuickScan batch`;
+
+    const historyEntry = makeHistoryEntry({
+      action: created.length === 1 ? 'added' : 'bulk_added',
+      summary,
+      deviceId: created.length === 1 ? created[0].id : undefined,
+      imei: created.length === 1 ? created[0].imei1 : undefined,
+      details: `Purchase value: ${formatINR(
+        created.reduce((s, d) => s + d.purchasePrice, 0)
+      )}`,
+    });
+
+    if (authUser) {
+      cloudCommitPendingBatch(authUser.uid, created, consumedIds, historyEntry)
+        .then(() => showToast(t.stockSavedMsg, 'success'))
+        .catch((err) => reportCloudError(err, 'Failed to save batch to cloud.'));
+      return;
+    }
+
+    setStore((prev) => ({
+      ...prev,
+      devices: [...created, ...prev.devices],
+      pending: keptPending,
+      history: [historyEntry, ...prev.history],
+    }));
     showToast(t.stockSavedMsg, 'success');
   };
 
@@ -309,26 +540,33 @@ export default function App() {
   };
 
   const handleUpdatePrice = (deviceId: string, purchasePrice: number, sellingPrice: number) => {
-    setStore((prev) => {
-      const target = prev.devices.find((d) => d.id === deviceId);
-      if (!target) return prev;
-      const now = new Date().toISOString();
-      return {
-        ...prev,
-        devices: prev.devices.map((d) =>
-          d.id === deviceId ? { ...d, purchasePrice, sellingPrice, updatedAt: now } : d
-        ),
-        history: pushHistory(prev.history, {
-          action: 'price_updated',
-          summary: `Updated price for ${target.brand} ${target.model}`,
-          deviceId: target.id,
-          imei: target.imei1,
-          details: `Purchase: ${formatINR(target.purchasePrice)} → ${formatINR(
-            purchasePrice
-          )} · Selling: ${formatINR(target.sellingPrice)} → ${formatINR(sellingPrice)}`,
-        }),
-      };
+    const target = store.devices.find((d) => d.id === deviceId);
+    if (!target) return;
+    const historyEntry = makeHistoryEntry({
+      action: 'price_updated',
+      summary: `Updated price for ${target.brand} ${target.model}`,
+      deviceId: target.id,
+      imei: target.imei1,
+      details: `Purchase: ${formatINR(target.purchasePrice)} → ${formatINR(
+        purchasePrice
+      )} · Selling: ${formatINR(target.sellingPrice)} → ${formatINR(sellingPrice)}`,
     });
+
+    if (authUser) {
+      cloudUpdateDevicePrice(authUser.uid, deviceId, purchasePrice, sellingPrice, historyEntry)
+        .then(() => showToast('Device price updated.', 'success'))
+        .catch((err) => reportCloudError(err, 'Failed to update price in cloud.'));
+      return;
+    }
+
+    const now = new Date().toISOString();
+    setStore((prev) => ({
+      ...prev,
+      devices: prev.devices.map((d) =>
+        d.id === deviceId ? { ...d, purchasePrice, sellingPrice, updatedAt: now } : d
+      ),
+      history: [historyEntry, ...prev.history],
+    }));
     showToast('Device price updated.', 'success');
   };
 
@@ -342,6 +580,22 @@ export default function App() {
       reasonPlaceholder: t.archiveReasonPlaceholder,
       onConfirm: (reason) => {
         const now = new Date().toISOString();
+        const archivedReason = reason || 'Archived by shop owner';
+        const historyEntry = makeHistoryEntry({
+          action: 'archived',
+          summary: `Archived ${device.brand} ${device.model}`,
+          deviceId: device.id,
+          imei: device.imei1,
+          details: `Reason: ${archivedReason}`,
+        });
+
+        if (authUser) {
+          cloudArchiveDevice(authUser.uid, device.id, now, archivedReason, historyEntry)
+            .then(() => showToast('Record archived safely.', 'info'))
+            .catch((err) => reportCloudError(err, 'Failed to archive record in cloud.'));
+          return;
+        }
+
         setStore((prev) => ({
           ...prev,
           devices: prev.devices.map((d) =>
@@ -350,18 +604,12 @@ export default function App() {
                   ...d,
                   status: 'archived',
                   archivedAt: now,
-                  archivedReason: reason || 'Archived by shop owner',
+                  archivedReason,
                   updatedAt: now,
                 }
               : d
           ),
-          history: pushHistory(prev.history, {
-            action: 'archived',
-            summary: `Archived ${device.brand} ${device.model}`,
-            deviceId: device.id,
-            imei: device.imei1,
-            details: `Reason: ${reason || 'Archived by shop owner'}`,
-          }),
+          history: [historyEntry, ...prev.history],
         }));
         showToast('Record archived safely.', 'info');
       },
@@ -374,6 +622,20 @@ export default function App() {
       description: `${device.brand} ${device.model} (IMEI: ${device.imei1}). ${t.restoreConfirmDesc}`,
       confirmLabel: t.restore,
       onConfirm: () => {
+        const historyEntry = makeHistoryEntry({
+          action: 'restored',
+          summary: `Restored ${device.brand} ${device.model} to Available`,
+          deviceId: device.id,
+          imei: device.imei1,
+        });
+
+        if (authUser) {
+          cloudRestoreDevice(authUser.uid, device.id, historyEntry)
+            .then(() => showToast('Device restored to Available stock.', 'success'))
+            .catch((err) => reportCloudError(err, 'Failed to restore record in cloud.'));
+          return;
+        }
+
         const now = new Date().toISOString();
         setStore((prev) => ({
           ...prev,
@@ -388,12 +650,7 @@ export default function App() {
                 }
               : d
           ),
-          history: pushHistory(prev.history, {
-            action: 'restored',
-            summary: `Restored ${device.brand} ${device.model} to Available`,
-            deviceId: device.id,
-            imei: device.imei1,
-          }),
+          history: [historyEntry, ...prev.history],
         }));
         showToast('Device restored to Available stock.', 'success');
       },
@@ -495,8 +752,8 @@ export default function App() {
 
     const soldIds = new Set(billItems.map((i) => i.deviceId));
 
-    setStore((prev) => {
-      let nextHistory = pushHistory(prev.history, {
+    const historyEntries: StockHistoryEntry[] = [
+      makeHistoryEntry({
         action: 'bill_created',
         summary: `Generated invoice ${invoiceNumber} for ${bill.customerName}`,
         billId: bill.id,
@@ -505,9 +762,9 @@ export default function App() {
           grandTotal,
           true
         )}`,
-      });
-      for (const it of billItems) {
-        nextHistory = pushHistory(nextHistory, {
+      }),
+      ...billItems.map((it) =>
+        makeHistoryEntry({
           action: 'sold',
           summary: `Sold ${it.brand} ${it.model} to ${bill.customerName}`,
           deviceId: it.deviceId,
@@ -515,42 +772,65 @@ export default function App() {
           billId: bill.id,
           invoiceNumber,
           details: `Sold for ${formatINR(it.unitPrice)}`,
-        });
-      }
+        })
+      ),
+    ];
 
-      return {
-        ...prev,
-        devices: prev.devices.map((d) =>
-          soldIds.has(d.id)
-            ? {
-                ...d,
-                status: 'sold',
-                sellingPrice:
-                  billItems.find((i) => i.deviceId === d.id)?.unitPrice ?? d.sellingPrice,
-                soldAt: now,
-                billId: bill.id,
-                updatedAt: now,
-              }
-            : d
-        ),
-        bills: [bill, ...prev.bills],
-        history: nextHistory,
-        settings: { ...prev.settings, nextInvoiceSeq: seq + 1 },
-      };
-    });
+    if (authUser) {
+      cloudCreateBill(
+        authUser.uid,
+        bill,
+        billItems.map((it) => ({
+          deviceId: it.deviceId,
+          unitPrice: it.unitPrice,
+          soldAt: now,
+        })),
+        historyEntries,
+        seq + 1
+      ).catch((err) => reportCloudError(err, `Failed to sync invoice ${invoiceNumber} to cloud.`));
+      showToast(`Invoice ${invoiceNumber} generated!`, 'success');
+      return bill;
+    }
+
+    setStore((prev) => ({
+      ...prev,
+      devices: prev.devices.map((d) =>
+        soldIds.has(d.id)
+          ? {
+              ...d,
+              status: 'sold',
+              sellingPrice:
+                billItems.find((i) => i.deviceId === d.id)?.unitPrice ?? d.sellingPrice,
+              soldAt: now,
+              billId: bill.id,
+              updatedAt: now,
+            }
+          : d
+      ),
+      bills: [bill, ...prev.bills],
+      history: [...historyEntries.reverse(), ...prev.history],
+      settings: { ...prev.settings, nextInvoiceSeq: seq + 1 },
+    }));
 
     showToast(`Invoice ${invoiceNumber} generated!`, 'success');
     return bill;
   };
 
   const handleSaveSettings = (next: ShopSettings, msg: string) => {
+    const historyEntry = makeHistoryEntry({
+      action: 'settings_updated',
+      summary: msg,
+    });
+    if (authUser) {
+      cloudSaveSettings(authUser.uid, next, historyEntry)
+        .then(() => showToast(msg, 'success'))
+        .catch((err) => reportCloudError(err, 'Failed to sync settings to cloud.'));
+      return;
+    }
     setStore((prev) => ({
       ...prev,
       settings: next,
-      history: pushHistory(prev.history, {
-        action: 'settings_updated',
-        summary: msg,
-      }),
+      history: [historyEntry, ...prev.history],
     }));
     showToast(msg, 'success');
   };
@@ -558,21 +838,28 @@ export default function App() {
   const handleRequestRestoreBackup = (payload: BackupPayload) => {
     setConfirmOptions({
       title: t.restoreBackup,
-      description: `Replace current local workspace with backup from ${payload.exportedAt.slice(
+      description: `Replace current ${authUser ? 'cloud account' : 'local workspace'} with backup from ${payload.exportedAt.slice(
         0,
         10
       )} (${payload.devices.length} devices, ${payload.bills.length} bills)?`,
       confirmLabel: t.restore,
       variant: 'danger',
       onConfirm: () => {
+        const audit = makeHistoryEntry({
+          action: 'backup_restored',
+          summary: `Restored backup (${payload.devices.length} devices, ${payload.bills.length} bills)`,
+        });
+        if (authUser) {
+          cloudReplaceFromSnapshot(authUser.uid, payload, audit)
+            .then(() => showToast('Backup restored and synced to cloud.', 'success'))
+            .catch((err) => reportCloudError(err, 'Failed to restore backup to cloud.'));
+          return;
+        }
         setStore({
           devices: payload.devices,
           pending: payload.pending,
           bills: payload.bills,
-          history: pushHistory(payload.history, {
-            action: 'backup_restored',
-            summary: `Restored backup (${payload.devices.length} devices, ${payload.bills.length} bills)`,
-          }),
+          history: [audit, ...payload.history],
           settings: payload.settings,
         });
         showToast('Backup restored successfully.', 'success');
@@ -583,14 +870,11 @@ export default function App() {
   const handleRequestResetDemo = () => {
     setConfirmOptions({
       title: t.resetDemoData,
-      description:
-        'This will delete and reset all local stock, pending scans, bills, history, and shop settings to an empty workspace. Download a JSON backup first if you want to keep your records.',
+      description: `This will delete and reset all ${authUser ? 'cloud account' : 'local'} stock, pending scans, bills, history, and shop settings to an empty workspace. Download a JSON backup first if you want to keep your records.`,
       confirmLabel: t.resetDemoData,
       variant: 'danger',
       onConfirm: () => {
-        const fresh = dukaanStorage.resetAllData();
-        setStore(fresh);
-        setScanDefaults({
+        const emptyDefaults: StockDefaults = {
           brand: '',
           model: '',
           ram: '8GB',
@@ -599,7 +883,19 @@ export default function App() {
           supplier: '',
           purchasePrice: 0,
           sellingPrice: 0,
-        });
+        };
+        if (authUser) {
+          cloudResetAllData(authUser.uid)
+            .then(() => {
+              setScanDefaults(emptyDefaults);
+              showToast('All cloud account data deleted and reset.', 'info');
+            })
+            .catch((err) => reportCloudError(err, 'Failed to reset cloud data.'));
+          return;
+        }
+        const fresh = dukaanStorage.resetAllData();
+        setStore(fresh);
+        setScanDefaults(emptyDefaults);
         showToast('All data deleted and reset.', 'info');
       },
     });
@@ -707,8 +1003,44 @@ export default function App() {
         </nav>
       </div>
 
-      {/* Language Switcher & Local Mode Footer */}
+      {/* Account Sync, Language Switcher & Footer */}
       <div className="mt-2.5 flex shrink-0 flex-col gap-2 border-t-2 border-[#111B15] pt-2.5 pr-1">
+        {authUser ? (
+          <div className="shadow-brutal-sm flex flex-col gap-1.5 border-[1.5px] border-[#111B15] bg-[#F0FAF3] px-2.5 py-2">
+            <div className="flex items-center gap-1.5">
+              <Cloud className="h-3.5 w-3.5 shrink-0 text-[#008A3C]" />
+              <span className="truncate font-mono text-[10px] font-bold text-[#008A3C] uppercase">
+                {cloudReady ? 'Cloud Sync On' : 'Syncing...'}
+              </span>
+            </div>
+            <p className="truncate text-[11px] font-bold text-[#111B15]" title={authUser.email || ''}>
+              {authUser.displayName || authUser.email}
+            </p>
+            {authUser.email && authUser.displayName && (
+              <p className="truncate font-mono text-[9.5px] text-[#586B5F]">{authUser.email}</p>
+            )}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              disabled={authBusy}
+              className="mt-0.5 inline-flex min-h-[26px] items-center justify-center gap-1 border border-[#111B15] bg-white px-2 font-mono text-[10px] font-bold text-[#111B15] hover:bg-rose-50 hover:text-rose-800 disabled:opacity-60"
+            >
+              <LogOut className="h-3 w-3" />
+              Sign Out
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={handleSignIn}
+            disabled={!authReady || authBusy}
+            className="shadow-brutal-sm flex min-h-[34px] w-full items-center justify-center gap-1.5 border-[1.5px] border-[#111B15] bg-white px-2.5 font-mono text-[10.5px] font-bold text-[#111B15] uppercase hover:bg-[#05E562] disabled:opacity-60"
+          >
+            <LogIn className="h-3.5 w-3.5 shrink-0" />
+            <span>{authBusy ? 'Signing in...' : 'Sign in to Sync'}</span>
+          </button>
+        )}
+
         <div className="shadow-brutal-sm flex border-[1.5px] border-[#111B15] bg-white p-[2px]">
           {([
             ['hinglish', 'Hing'],
@@ -734,7 +1066,7 @@ export default function App() {
             {store.settings.ownerName}
           </p>
           <p className="font-mono text-[9px] font-bold tracking-[0.03em] text-[#586B5F] uppercase">
-            {t.localModeLabel} · Yash Rajvanshi
+            {authUser ? 'Cloud Account Synced' : `${t.localModeLabel} · Offline Only`}
           </p>
         </div>
       </div>
@@ -779,19 +1111,74 @@ export default function App() {
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => handleNavigate('billing')}
-            className="font-display shadow-brutal inline-flex min-h-[38px] shrink-0 items-center gap-1.5 border-2 border-[#111B15] bg-[#05E562] px-4 py-1.5 text-[0.9rem] font-bold tracking-[0.03em] text-[#111B15] uppercase hover:bg-[#00BA51] hover:text-white whitespace-nowrap"
-          >
-            <Plus className="h-4 w-4 stroke-[2.5]" />
-            {t.newBillCta}
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {authUser ? (
+              <button
+                type="button"
+                onClick={() => handleNavigate('settings')}
+                className="shadow-brutal-sm hidden min-h-[38px] items-center gap-1.5 border-[1.5px] border-[#111B15] bg-[#F0FAF3] px-3 font-mono text-[11px] font-bold text-[#008A3C] uppercase hover:bg-[#05E562] hover:text-[#111B15] sm:inline-flex"
+                title={authUser.email || 'Account synced'}
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                <span>{cloudReady ? 'Synced' : 'Syncing...'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                disabled={!authReady || authBusy}
+                className="shadow-brutal-sm hidden min-h-[38px] items-center gap-1.5 border-[1.5px] border-[#111B15] bg-white px-3 font-mono text-[11px] font-bold text-[#111B15] uppercase hover:bg-[#F0FAF3] disabled:opacity-60 sm:inline-flex"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                <span>{authBusy ? 'Signing in...' : 'Sign In'}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleNavigate('billing')}
+              className="font-display shadow-brutal inline-flex min-h-[38px] shrink-0 items-center gap-1.5 border-2 border-[#111B15] bg-[#05E562] px-4 py-1.5 text-[0.9rem] font-bold tracking-[0.03em] text-[#111B15] uppercase hover:bg-[#00BA51] hover:text-white whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4 stroke-[2.5]" />
+              {t.newBillCta}
+            </button>
+          </div>
         </header>
 
         {/* Active View */}
         <main className="flex-1 p-4 sm:px-7 sm:py-4">
           <div className="mx-auto max-w-[1440px]">
+            {authUser && offerLocalImport && !importDismissed && hasMeaningfulData(localSnapshotRef.current) && (
+              <div className="no-print shadow-brutal mb-4 flex flex-col gap-3 border-2 border-[#111B15] bg-[#F0FAF3] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-2.5 text-xs text-[#111B15]">
+                  <Upload className="mt-0.5 h-4 w-4 shrink-0 text-[#008A3C]" />
+                  <div>
+                    <p className="font-bold">Local data found on this device</p>
+                    <p className="text-[#586B5F]">
+                      Upload your existing local stock and bills into {authUser.email || 'your account'} so laptop and mobile stay synced.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRequestUploadLocal}
+                    disabled={authBusy}
+                    className="shadow-brutal-sm inline-flex min-h-[34px] items-center gap-1.5 border-[1.5px] border-[#111B15] bg-[#05E562] px-3 font-mono text-[11px] font-bold text-[#111B15] uppercase hover:bg-[#00BA51] hover:text-white disabled:opacity-60"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Upload to Cloud
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImportDismissed(true)}
+                    className="inline-flex min-h-[34px] items-center border-[1.5px] border-[#111B15] bg-white px-2.5 font-mono text-[11px] font-bold text-[#586B5F] hover:text-[#111B15]"
+                  >
+                    Later
+                  </button>
+                </div>
+              </div>
+            )}
             {activePage === 'dashboard' && (
               <DashboardView
                 devices={store.devices}
@@ -867,6 +1254,15 @@ export default function App() {
                 onSaveSettings={handleSaveSettings}
                 onRequestRestoreBackup={handleRequestRestoreBackup}
                 onRequestResetDemo={handleRequestResetDemo}
+                authUser={authUser}
+                authReady={authReady}
+                authBusy={authBusy}
+                cloudReady={cloudReady}
+                hasLocalData={hasMeaningfulData(localSnapshotRef.current)}
+                offerLocalImport={offerLocalImport}
+                onSignIn={handleSignIn}
+                onSignOut={handleSignOut}
+                onUploadLocalToCloud={handleRequestUploadLocal}
               />
             )}
           </div>

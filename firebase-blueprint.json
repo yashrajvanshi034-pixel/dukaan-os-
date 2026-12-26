@@ -1,0 +1,384 @@
+{
+  "entities": {
+    "ShopProfile": {
+      "title": "ShopProfile",
+      "description": "Shop settings, owner details, and invoice sequence metadata for a single authenticated shop account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the shop owner."
+        },
+        "shopName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "ownerName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "address": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "gstin": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "invoicePrefix": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "invoiceTemplate": {
+          "type": "string",
+          "enum": ["classic", "modern", "compact"]
+        },
+        "invoiceFont": {
+          "type": "string",
+          "enum": ["sans", "serif", "mono"]
+        },
+        "warrantyPolicy": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "returnPolicy": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "footerNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "lowStockThreshold": {
+          "type": "number"
+        },
+        "defaultGstRate": {
+          "type": "number",
+          "enum": [0, 12, 18]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["hinglish", "hi", "en"]
+        },
+        "nextInvoiceSeq": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "shopName",
+        "tagline",
+        "ownerName",
+        "phone",
+        "email",
+        "address",
+        "gstin",
+        "invoicePrefix",
+        "accentColor",
+        "invoiceTemplate",
+        "invoiceFont",
+        "warrantyPolicy",
+        "returnPolicy",
+        "footerNote",
+        "lowStockThreshold",
+        "defaultGstRate",
+        "language",
+        "nextInvoiceSeq",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShopLogoAsset": {
+      "title": "ShopLogoAsset",
+      "description": "Optional base64 shop logo stored separately to keep ShopProfile writes lightweight.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "maxLength": 490000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "dataUrl", "updatedAt"]
+    },
+    "PhoneDevice": {
+      "title": "PhoneDevice",
+      "description": "Serialized mobile device inventory record tracked by IMEI.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "brand": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "ram": { "type": "string", "maxLength": 30 },
+        "storage": { "type": "string", "maxLength": 30 },
+        "colour": { "type": "string", "maxLength": 60 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "imei1": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "imei2": { "type": "string", "maxLength": 20 },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "status": { "type": "string", "enum": ["available", "sold", "archived"] },
+        "addedAt": { "type": "string", "maxLength": 40 },
+        "soldAt": { "type": "string", "maxLength": 40 },
+        "billId": { "type": "string", "maxLength": 128 },
+        "archivedAt": { "type": "string", "maxLength": 40 },
+        "archivedReason": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "brand",
+        "model",
+        "ram",
+        "storage",
+        "colour",
+        "supplier",
+        "imei1",
+        "imei2",
+        "purchasePrice",
+        "sellingPrice",
+        "status",
+        "addedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PendingScanItem": {
+      "title": "PendingScanItem",
+      "description": "Device staged in QuickScan pending batch before committing to stock.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "brand": { "type": "string", "maxLength": 80 },
+        "model": { "type": "string", "maxLength": 120 },
+        "ram": { "type": "string", "maxLength": 30 },
+        "storage": { "type": "string", "maxLength": 30 },
+        "colour": { "type": "string", "maxLength": 60 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "imei1": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "imei2": { "type": "string", "maxLength": 20 },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "scannedAt": { "type": "string", "maxLength": 40 },
+        "rawInput": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "brand",
+        "model",
+        "ram",
+        "storage",
+        "colour",
+        "supplier",
+        "imei1",
+        "imei2",
+        "purchasePrice",
+        "sellingPrice",
+        "scannedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Bill": {
+      "title": "Bill",
+      "description": "Immutable GST invoice record created during billing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 20 },
+        "customerAddress": { "type": "string", "maxLength": 300 },
+        "customerGstin": { "type": "string", "maxLength": 20 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountType": { "type": "string", "enum": ["amount", "percent"] },
+        "discountValue": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "taxableAmount": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "gstInclusive": { "type": "boolean" },
+        "cgstAmount": { "type": "number" },
+        "sgstAmount": { "type": "number" },
+        "totalGst": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "upi", "card", "emi"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "invoiceNumber",
+        "createdAtIso",
+        "customerName",
+        "customerPhone",
+        "customerAddress",
+        "customerGstin",
+        "items",
+        "subtotal",
+        "discountType",
+        "discountValue",
+        "discountAmount",
+        "taxableAmount",
+        "gstRate",
+        "gstInclusive",
+        "cgstAmount",
+        "sgstAmount",
+        "totalGst",
+        "grandTotal",
+        "paymentMethod",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StockHistoryEntry": {
+      "title": "StockHistoryEntry",
+      "description": "Audit log entry for stock, billing, settings, and backup events.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "timestamp": { "type": "string", "maxLength": 40 },
+        "action": {
+          "type": "string",
+          "enum": [
+            "added",
+            "bulk_added",
+            "sold",
+            "price_updated",
+            "archived",
+            "restored",
+            "bill_created",
+            "settings_updated",
+            "backup_restored",
+            "data_reset"
+          ]
+        },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "imei": { "type": "string", "maxLength": 20 },
+        "billId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 40 },
+        "details": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "timestamp", "action", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/shops/{userId}": {
+      "schema": { "$ref": "#/entities/ShopProfile" },
+      "description": "Per-user shop profile and billing settings document (PII restricted strictly to owner)."
+    },
+    "/shops/{userId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/ShopLogoAsset" },
+      "description": "Shop logo image asset stored outside the main settings document."
+    },
+    "/shops/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/PhoneDevice" },
+      "description": "Serialized mobile stock inventory belonging to the shop owner."
+    },
+    "/shops/{userId}/pending/{pendingId}": {
+      "schema": { "$ref": "#/entities/PendingScanItem" },
+      "description": "Staged QuickScan IMEIs belonging to the shop owner."
+    },
+    "/shops/{userId}/bills/{billId}": {
+      "schema": { "$ref": "#/entities/Bill" },
+      "description": "Immutable GST invoices created by the shop owner."
+    },
+    "/shops/{userId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/StockHistoryEntry" },
+      "description": "Audit log entries belonging to the shop owner."
+    }
+  }
+}

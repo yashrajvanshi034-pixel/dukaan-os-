@@ -1,13 +1,18 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
   Download,
+  LogIn,
+  LogOut,
   RefreshCw,
   Save,
   Search,
   Shield,
   Upload,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
 import { Translations } from '../i18n/translations';
 import { dukaanStorage } from '../services/storage';
 import {
@@ -25,6 +30,15 @@ interface Props {
   onSaveSettings: (next: ShopSettings, msg: string) => void;
   onRequestRestoreBackup: (payload: BackupPayload) => void;
   onRequestResetDemo: () => void;
+  authUser?: User | null;
+  authReady?: boolean;
+  authBusy?: boolean;
+  cloudReady?: boolean;
+  hasLocalData?: boolean;
+  offerLocalImport?: boolean;
+  onSignIn?: () => void;
+  onSignOut?: () => void;
+  onUploadLocalToCloud?: () => void;
 }
 
 export function SettingsView({
@@ -33,6 +47,15 @@ export function SettingsView({
   onSaveSettings,
   onRequestRestoreBackup,
   onRequestResetDemo,
+  authUser = null,
+  authReady = true,
+  authBusy = false,
+  cloudReady = false,
+  hasLocalData = false,
+  offerLocalImport = false,
+  onSignIn,
+  onSignOut,
+  onUploadLocalToCloud,
 }: Props) {
   const [tab, setTab] = useState<'history' | 'backup' | 'profile' | 'roadmap'>('history');
   const [auditSearch, setAuditSearch] = useState('');
@@ -47,6 +70,20 @@ export function SettingsView({
   );
   const [language, setLanguage] = useState<Language>(snapshot.settings.language);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setShopName(snapshot.settings.shopName);
+    setOwnerName(snapshot.settings.ownerName);
+    setLowStockThreshold(String(snapshot.settings.lowStockThreshold));
+    setDefaultGstRate(String(snapshot.settings.defaultGstRate));
+    setLanguage(snapshot.settings.language);
+  }, [
+    snapshot.settings.shopName,
+    snapshot.settings.ownerName,
+    snapshot.settings.lowStockThreshold,
+    snapshot.settings.defaultGstRate,
+    snapshot.settings.language,
+  ]);
 
   const filteredHistory = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -133,14 +170,87 @@ export function SettingsView({
 
   return (
     <div className="space-y-5">
-      {/* Honest Prototype Notice */}
-      <div className="shadow-brutal flex items-start gap-3 border-2 border-[#111B15] bg-amber-50 px-5 py-4 text-sm text-[#111B15]">
-        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
-        <div>
-          <p className="font-bold text-[#111B15]">{t.prototypeBannerTitle}</p>
-          <p className="mt-1 text-xs leading-relaxed text-[#586B5F]">
-            {t.prototypeBannerDesc}
-          </p>
+      {/* Account & Cloud Sync Panel */}
+      <div
+        className={`shadow-brutal flex flex-col gap-4 border-2 border-[#111B15] px-5 py-4 sm:flex-row sm:items-center sm:justify-between ${
+          authUser ? 'bg-[#F0FAF3]' : 'bg-white'
+        }`}
+      >
+        <div className="flex min-w-0 items-start gap-3">
+          {authUser ? (
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center border-[1.5px] border-[#111B15] bg-[#05E562] text-[#111B15]">
+              <Cloud className="h-5 w-5" />
+            </div>
+          ) : (
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center border-[1.5px] border-[#111B15] bg-[#EBF1EC] text-[#111B15]">
+              <CloudOff className="h-5 w-5" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="font-display text-base font-bold tracking-[0.03em] text-[#111B15] uppercase">
+                {authUser ? 'Cloud Sync Active' : 'Account & Cloud Sync'}
+              </p>
+              {authUser && cloudReady && (
+                <span className="inline-flex items-center gap-1 border border-[#111B15] bg-[#05E562] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#111B15] uppercase">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Synced
+                </span>
+              )}
+            </div>
+            {authUser ? (
+              <p className="mt-0.5 break-words text-xs leading-relaxed text-[#586B5F]">
+                Signed in as{' '}
+                <strong className="font-mono text-[#111B15]">
+                  {authUser.email || authUser.displayName}
+                </strong>
+                . Every bill, phone, scan, and invoice setting syncs live across your laptop and mobile.
+              </p>
+            ) : (
+              <p className="mt-0.5 text-xs leading-relaxed text-[#586B5F]">
+                Sign in with your Google account to sync the exact same bills, stock, and invoice design across your laptop and mobile automatically. Currently saving locally on this device only.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {authUser && offerLocalImport && hasLocalData && onUploadLocalToCloud && (
+            <button
+              type="button"
+              onClick={onUploadLocalToCloud}
+              disabled={authBusy}
+              className="shadow-brutal-sm inline-flex min-h-[38px] items-center gap-1.5 border-[1.5px] border-[#111B15] bg-[#05E562] px-3.5 font-mono text-xs font-bold text-[#111B15] hover:bg-[#00BA51] hover:text-white disabled:opacity-60"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Upload Local Data
+            </button>
+          )}
+          {authUser ? (
+            onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                disabled={authBusy}
+                className="shadow-brutal-sm inline-flex min-h-[38px] items-center gap-1.5 border-[1.5px] border-[#111B15] bg-white px-3.5 font-mono text-xs font-bold text-[#111B15] hover:bg-rose-50 hover:text-rose-800 disabled:opacity-60"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
+            )
+          ) : (
+            onSignIn && (
+              <button
+                type="button"
+                onClick={onSignIn}
+                disabled={!authReady || authBusy}
+                className="shadow-brutal inline-flex min-h-[40px] items-center gap-2 border-2 border-[#111B15] bg-[#05E562] px-4 font-mono text-xs font-bold tracking-[0.03em] text-[#111B15] uppercase hover:bg-[#00BA51] hover:text-white disabled:opacity-60"
+              >
+                <LogIn className="h-4 w-4" />
+                {authBusy ? 'Signing in...' : 'Sign in with Google'}
+              </button>
+            )
+          )}
         </div>
       </div>
 
@@ -232,7 +342,7 @@ export function SettingsView({
               Export Data
             </h3>
             <p className="text-sm text-[#586B5F]">
-              Currently stored in browser:{' '}
+              {authUser ? 'Synced to your cloud account: ' : 'Currently stored in browser: '}
               <strong className="font-mono text-[#111B15]">{snapshot.devices.length}</strong> device
               record(s), <strong className="font-mono text-[#111B15]">{snapshot.bills.length}</strong>{' '}
               bill(s), <strong className="font-mono text-[#111B15]">{snapshot.history.length}</strong>{' '}
